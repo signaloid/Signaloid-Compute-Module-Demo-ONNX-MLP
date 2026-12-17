@@ -246,7 +246,7 @@ sudo .venv/bin/python3 python-host-application/host_application.py \
 ### Usage
 
 ```sh
-usage: host_application.py [-h] -d DEVICE_PATH [-v {C0-microSD,C0-microSD+,C0-SD}] [-r] [-s] --model MODEL -i INPUT [INPUT ...] [--skip-printing-results] [--skip-plotting-results] [--benchmark] [--iterations ITERATIONS]
+usage: host_application.py [-h] -d DEVICE_PATH [-v {C0-microSD,C0-microSD+,C0-SD}] [-r] [-s] --model MODEL -i INPUT [INPUT ...] [--skip-printing-results] [--skip-plotting-results] [--benchmark] [--iterations ITERATIONS] [--benchmark-json FILE]
 
 Host application for the Signaloid C0 compute modules ONNX MLP model demo
 
@@ -266,9 +266,15 @@ options:
                         Skip printing the resulting Ux-Strings. Useful when benchmarking.
   --skip-plotting-results
                         Skip plotting the resulting Ux-Strings. Useful when benchmarking.
-  --benchmark           Enable benchmarking
+  --benchmark           Enable benchmarking mode: run the kernel --iterations times on the device in
+                        one command, and report the time from issuing the command until status=Done,
+                        and per iteration.
   --iterations ITERATIONS
-                        Benchmarking iterations. Default: 20
+                        Number of times the device repeats the kernel for one command (1 to 65536).
+                        Default: 20
+  --benchmark-json FILE
+                        Also write the measurement (command, iterations, seconds from issuing the
+                        command until status=Done, UTC timestamp) as JSON to FILE. Implies --benchmark.
 ```
 
 ## Signaloid SoC application
@@ -289,8 +295,10 @@ The host and the compute module communicate through four regions of the module's
 block-device interface: a command register, an input buffer, an output buffer,
 and a status register.
 
-**Command register.** A single 32-bit value. Selects the command (see the
-command ids in [main.c](signaloid-soc-application/main.c)).
+**Command register.** A single 32-bit value. The lower 16 bits select the
+command (see the command ids in [main.c](signaloid-soc-application/main.c)). The
+upper 16 bits hold how many times the firmware runs the command's kernel, minus
+one, so a plain command id runs it once. The host's `--benchmark` sets them.
 
 **Input buffer.** The host packs each argument into the input buffer. The
 firmware parses the distributional arguments with
@@ -330,12 +338,24 @@ this register to know when a result is ready.
 
 ### Benchmarking
 
-The `ITERATIONS` variable controls how many times each command runs on the
-device. This is used to measure per-iteration execution time. It defaults to 20.
+The `ITERATIONS` variable sets how many times the device runs each command's
+kernel within one command (`--benchmark --iterations`). The firmware reads the
+inputs once, repeats only the kernel, and writes the outputs once, so the host's
+overhead is paid once per command. The host prints the time from issuing the
+command until status `Done`, in total and per iteration. It defaults to 20.
 
 ```sh
 make bench-all ITERATIONS=100
 ```
+
+`--benchmark-json FILE` also writes the measurement as JSON, for scripts:
+
+```json
+{"command": "<command>", "iterations": 100, "seconds": 0.123456, "timestamp": "2026-12-16T21:00:00+00:00"}
+```
+
+Per iteration, `(t(N) - t(1)) / (N - 1)` from a run of `N` iterations and one of 1
+removes the fixed cost of a command (about 3 ms) instead of dividing it by `N`.
 
 ### Windows (Git Bash)
 
