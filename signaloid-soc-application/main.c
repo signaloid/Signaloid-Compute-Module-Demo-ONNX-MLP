@@ -228,8 +228,8 @@ cleanup(struct ModelData * md)
 	md->outputPtr   = NULL;
 }
 
-void
-runModelInference(void)
+bool
+runModelInference(uint32_t iterationCount)
 {
 	struct ModelData md = {
 		.inputList  = NULL,
@@ -241,9 +241,8 @@ runModelInference(void)
 	if (loadModelInputTensors(&md) != k_onnx_model_a_input_tensors)
 	{
 		cleanup(&md);
-		C0HALSetStatusRegister(kSignaloidSoCStatusInvalidCommand);
 
-		return;
+		return false;
 	}
 
 	/*
@@ -253,21 +252,34 @@ runModelInference(void)
 	if (md.inputList == NULL)
 	{
 		cleanup(&md);
-		C0HALSetStatusRegister(kSignaloidSoCStatusInvalidCommand);
 
-		return;
+		return false;
 	}
 
 	/*
-	 *	Call the compiled onnx model function.
+	 *	Call the compiled onnx model function, `iterationCount` times (once,
+	 *	unless the host benchmarks it). The inputs are loaded once and each
+	 *	run's output list replaces the previous one, so that only the
+	 *	inference is repeated.
 	 */
-	md.outputList = run_main_graph_model_a(md.inputList);
+	for (uint32_t iteration = 0; iteration < iterationCount; iteration++)
+	{
+		if (md.outputList != NULL)
+		{
+			omTensorListDestroy(md.outputList);
+		}
+
+		md.outputList = run_main_graph_model_a(md.inputList);
+		if (md.outputList == NULL)
+		{
+			break;
+		}
+	}
 	if (md.outputList == NULL)
 	{
 		cleanup(&md);
-		C0HALSetStatusRegister(kSignaloidSoCStatusInvalidCommand);
 
-		return;
+		return false;
 	}
 
 	/*
@@ -279,10 +291,12 @@ runModelInference(void)
 	writeModelOutputTensor(&md);
 
 	cleanup(&md);
+
+	return true;
 }
 
 void
-handleRunInference(void)
+handleRunInference(uint32_t iterationCount)
 {
 	/*
 	 *	Set status to inform host that calculation will start
@@ -294,7 +308,7 @@ handleRunInference(void)
 	 */
 	C0HALSetLed(true);
 
-	runModelInference();
+	const bool succeeded = runModelInference(iterationCount);
 
 	/*
 	 *	Turn off status LED
@@ -302,18 +316,34 @@ handleRunInference(void)
 	C0HALSetLed(false);
 
 	/*
-	 *	Set status
+	 *	Set status: Done only if every requested iteration ran, so that the
+	 *	host never reports a benchmark of fewer iterations than it asked for.
 	 */
-	C0HALSetStatusRegister(kSignaloidSoCStatusDone);
+	if (succeeded)
+	{
+		C0HALSetStatusRegister(kSignaloidSoCStatusDone);
+	}
+	else
+	{
+		C0HALSetStatusRegister(kSignaloidSoCStatusInvalidCommand);
+	}
 }
 
 void
-handleCommand(SignaloidSoCCommand command)
+handleCommand(uint32_t commandRegisterValue)
 {
+	/*
+	 *	The lower 16 bits of the command register hold the command, and the
+	 *	upper 16 bits how many times to run its kernel, minus one, so that a
+	 *	plain command id runs it once. The host's `--benchmark` sets them.
+	 */
+	const uint16_t  command         = (uint16_t) (commandRegisterValue & 0xFFFFu);
+	const uint32_t  iterationCount  = ((commandRegisterValue >> 16) & 0xFFFFu) + 1;
+
 	switch (command)
 	{
 		case kRunInference:
-			handleRunInference();
+			handleRunInference(iterationCount);
 			break;
 
 		default:
